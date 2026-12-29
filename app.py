@@ -28,6 +28,18 @@ def read_first(upload, limit=None):
         raise ValueError(f"Cannot read {upload.name}. Check the file type and password protection. {error}") from error
 
 
+def production_date(value):
+    # Preserve Excel timestamps. Accept unambiguous text dates without guessing day/month.
+    if isinstance(value, str):
+        text = value.strip().replace("/", "-")
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?", text):
+            try:
+                return dt.datetime.fromisoformat(text)
+            except ValueError:
+                pass
+    return value
+
+
 def merge(files, notify=lambda fraction, label: None):
     if not files:
         raise ValueError("Choose at least one Excel file.")
@@ -48,6 +60,7 @@ def merge(files, notify=lambda fraction, label: None):
         raise ValueError("Too many columns for one Excel worksheet.")
     width = len(layout)
     pos = {key: j for j, key in enumerate(layout)}
+    date_cols = {j for j, key in enumerate(layout) if str(key).strip().upper() == "PRODUCTION_DATE"}
     target = BytesIO()
     options = dict(constant_memory=True, strings_to_formulas=False,
                    strings_to_urls=False, strings_to_numbers=False)
@@ -81,15 +94,21 @@ def merge(files, notify=lambda fraction, label: None):
                 row[0] = Path(item.name).name
                 for j, value in zip(mapping, values):
                     row[j] = value
+                for j in date_cols:
+                    row[j] = production_date(row[j])
                 count += 1
                 if len(preview) < 20:
-                    preview.append(['' if v is None else str(v) for v in row])
+                    preview.append([
+                        '' if v is None or v is pd.NaT else
+                        v.strftime('%Y-%m-%d') if j in date_cols and isinstance(v, dt.date) else str(v)
+                        for j, v in enumerate(row)
+                    ])
                 for j, v in enumerate(row):
                     if v is None or v is pd.NaT or (isinstance(v, str) and not v):
                         continue
                     fmt = None
                     if isinstance(v, dt.datetime):
-                        fmt = stamps if v.time() != dt.time() else dates
+                        fmt = dates if j in date_cols or v.time() == dt.time() else stamps
                     elif isinstance(v, dt.date):
                         fmt = dates
                     elif isinstance(v, dt.time):
